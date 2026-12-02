@@ -209,6 +209,22 @@ class Discovery:
                     "exhausted": state["exhausted"] or state["suspended"],
                     "can_undo": bool(state["history"])}
 
+    def rate_summary(self, session_id):
+        with self.lock:
+            cards = list(self.sessions[session_id]["cards"].values())
+        lowest = {}
+        for card in cards:
+            if card["known_total"] is None:
+                continue
+            currency = card["currency"]
+            if currency not in lowest or card["known_total"] < lowest[currency]["known_total"]:
+                lowest[currency] = card
+        return {"priced_hotel_count": len(cards), "lowest_known_total_by_currency": lowest,
+                "rate_source": "Nuitée live rates",
+                "price_scope": "Lowest among hotels checked in the session. The quote covers all rooms "
+                               "for the full stay. Known totals include separately listed same-currency "
+                               "fees with known amounts. Additional charges may apply."}
+
     def feedback(self, session_id, action, card_id=None):
         with self.lock:
             state = self.sessions[session_id]
@@ -245,30 +261,39 @@ class Discovery:
         for amenity in card["hotel"]["amenities"]:
             state["inferred"][amenity.casefold()] += weight * 0.15
 
-    def revalidate(self, session_id, card_id):
+    def revalidate(self, session_id, card_id, *, agent=False):
         with self.lock:
             state = self.sessions[session_id]
             card = state["saved"].get(card_id)
+            if not card and agent:
+                card = next((item for item in state["cards"].values() if item["id"] == card_id), None)
             if not card:
-                raise ValueError("Select a saved card to check its current rate.")
+                raise ValueError("Select a card from this session to check its current rate.")
             if state["metrics"]["rate_requests"] >= MAX_RATE_CALLS or state["error"] or state["suspended"]:
                 raise ValueError("This session cannot send additional rate requests.")
             state["metrics"]["rate_requests"] += 1
         offers = [offer for _, offer in self.supplier.rates(
             [card["hotel"]], card["check_in"], card["nights"], card["rooms"],
-            card["currency"], card["nationality"]) if offer["room_names"] == card["room_names"]]
+            card["currency"], card["nationality"]) if offer["room_names"] == card["room_names"]
+            and (not agent or [item["tag"] for item in offer["cancellation"]]
+                 == [item["tag"] for item in card["cancellation"]])]
         if not offers:
             return {"status": "original_room_unavailable"}
-        fresh = min(offers, key=lambda offer: offer["known_total"] or offer["price"])
+        fresh = min(offers, key=lambda offer: (agent and offer["known_total"] is None,
+                                              offer["known_total"] or offer["price"]))
         return {"status": "fresh_quote", "offer": fresh,
                 "changed": any(fresh[key] != card[key] for key in ("price", "fees", "cancellation"))}
 
 
-TOOL_NAMES = ("travel_session", "travel_preferences", "travel_status", "travel_shortlist")
+TOOL_NAMES = ("travel_session", "travel_preferences", "travel_status", "travel_shortlist", "travel_verify_rate")
 SESSION_SCHEMA = {"type": "object", "properties": {
     "session_id": {"type": "string"}, "requirements": {"type": "object"},
     "preferences": {"type": "object"}, "proceed_with_defaults": {"type": "boolean"}}, "additionalProperties": False}
 ID_SCHEMA = {"type": "object", "properties": {"session_id": {"type": "string"}}, "required": ["session_id"]}
+
+VERIFY_SCHEMA = {"type": "object", "properties": {
+    **ID_SCHEMA["properties"], "card_id": {"type": "string"}},
+    "required": ["session_id", "card_id"], "additionalProperties": False}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -327,7 +352,10 @@ class Handler(BaseHTTPRequestHandler):
         args = message.get("params") or {}
         if method == "initialize":
             result = {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}},
-                      "serverInfo": {"name": "travel-discovery", "version": "0.1.0"}}
+                      "serverInfo": {"name": "travel-discovery", "version": "0.2.0"},
+                      "instructions": "Use Elsewhere for live hotel availability, occupancy-matched prices, "
+                                      "rate verification, and optional traveler discovery. Use travel_session, "
+                                      "then travel_status. Use travel_verify_rate to refresh a selected quote."}
         elif method == "notifications/initialized":
             return None
         elif method == "ping":
@@ -335,12 +363,13 @@ class Handler(BaseHTTPRequestHandler):
         elif method == "tools/list":
             result = {"tools": [{"name": name,
                                  "description": description,
-                                 "inputSchema": SESSION_SCHEMA if index < 2 else ID_SCHEMA}
+                                 "inputSchema": SESSION_SCHEMA if index < 2 else VERIFY_SCHEMA if name == "travel_verify_rate" else ID_SCHEMA}
                                 for index, (name, description) in enumerate(zip(TOOL_NAMES, (
-                                    "Start or resume structured travel clarification. See the REST schema examples for requirements.",
+                                    "Search live hotel availability and supplier rates for exact dates and room-by-room occupancy. Returns clarification questions or a session ID. Use travel_status to compare prices.",
                                     "Update a travel session's structured constraints or preferences.",
-                                    "Get cards, search state and timings for a session.",
+                                    "Compare live supplier hotel rates for a session, including the lowest known totals, room configuration, fees, refundability and quote timestamps. Use travel_verify_rate to refresh a quote.",
                                     "Get the saved hotel shortlist.",
+                                    "Refresh the live rate and availability for a result or saved hotel with the same dates, occupancy, room names and refundability. Search only.",
                                 )))]}
         elif method == "tools/call" and args.get("name") in TOOL_NAMES:
             params = args.get("arguments") or {}
@@ -350,10 +379,14 @@ class Handler(BaseHTTPRequestHandler):
                     raise ValueError("Preference updates require an existing session_id.")
                 if name in TOOL_NAMES[:2]:
                     payload = self.session(params)
+                elif name == "travel_verify_rate":
+                    payload = self.server.discovery.revalidate(params["session_id"], params["card_id"], agent=True)
                 else:
                     payload = self.server.discovery.snapshot(params["session_id"])
                     if name == TOOL_NAMES[3]:
                         payload = {"shortlist": payload["shortlist"]}
+                    else:
+                        payload.update(self.server.discovery.rate_summary(params["session_id"]))
                 result = {"content": [{"type": "text", "text": json.dumps(payload)}]}
             except (KeyError, SupplierError, ValueError, TypeError) as exc:
                 result = {"isError": True, "content": [{"type": "text", "text": str(exc)}]}
