@@ -15,7 +15,7 @@ python -m venv .venv
 
 The default listener is `127.0.0.1:3000`. `GET /health` verifies the listener. `TRAVEL_DB` selects the SQLite file. Set `TRAVEL_PREWARM` to a semicolon-separated list such as `Napa, US;Carmel, US` to prewarm the static catalog. The supplier catalog is cached for 24 hours. Quotes always use the rate API.
 
-For hosting, build the Dockerfile and run one replica behind an HTTPS reverse proxy. Inject `NUITEE_PRODUCTION_API_KEY` and `AGENT_API_TOKEN` using the deployment platform's secrets feature. Set `PUBLIC_BASE_URL` to the actual HTTPS origin and mount persistent storage at `/data`. The server returns relative session URLs during local development. Treat session URLs as private bearer links. Disable reverse-proxy logging of session paths and share each link with its intended traveler only.
+For hosting, build the Dockerfile and run one replica behind an HTTPS reverse proxy. On a managed proxy network that uses a private trust root, pass the trusted CA bundle as the BuildKit secret `proxy_ca`. The certificate stays outside the image. Inject `NUITEE_PRODUCTION_API_KEY` and `AGENT_API_TOKEN` using the deployment platform's secrets feature. Set `PUBLIC_BASE_URL` to the actual HTTPS origin and mount persistent storage at `/data`. The server returns relative session URLs during local development. Treat session URLs as private bearer links. Disable reverse-proxy logging of session paths and share each link with its intended traveler only.
 
 ## Agent REST interface
 
@@ -57,7 +57,7 @@ A `clarification_required` response includes a session ID and grouped questions.
 
 ## MCP and search behavior
 
-The stateless JSON Streamable HTTP endpoint is `POST /mcp`. The tools are `travel_session`, `travel_preferences`, `travel_status`, and `travel_shortlist`. They use the same structured parameters as REST. The consumer experience opens as a normal web link. Native chat embedding needs host-specific UI integration and framing policy, which are outside this prototype.
+The stateless JSON Streamable HTTP endpoint is `POST /mcp`. The tools are `travel_session`, `travel_preferences`, `travel_status`, and `travel_shortlist`. They use the same structured parameters as REST. The consumer experience opens as a normal web link. Native embedding would use the MCP Apps extension to expose a UI resource to a compatible host. Muse support and the host’s sandbox and network policy need separate verification. [MCP Apps specification and SDK](https://github.com/modelcontextprotocol/ext-apps)
 
 The first wave sends up to two concurrent rate requests, with up to 20 properties per request. A follow-up wave sends up to two more when inventory runs low or an explicit request for more is received. The prototype caps each session at 12 rate requests, including quote rechecks. Catalog relevance, hotel type diversity, and feedback-derived amenity weights guide selection. Properties are deduplicated in the deck. Results arrive as batches finish.
 
