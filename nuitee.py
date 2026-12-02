@@ -66,7 +66,8 @@ def quote(hotel, offer, arrival, nights, layout, currency):
             "check_out": str(date.fromisoformat(arrival) + timedelta(days=nights)),
             "nights": nights, "rooms": layout, "room_names": names, "currency": currency,
             "price": total, "fees": fees, "known_total": round(total + sum(known_fees), 2) if all_known else None,
-            "cancellation": cancellation, "matched_at": time.time()}
+            "cancellation": cancellation, "board": [rate.get("boardType") or rate.get("boardTypeCode")
+                for rate in sorted(rates, key=lambda value: value["occupancyNumber"])], "matched_at": time.time()}
 
 
 class SupplierError(RuntimeError):
