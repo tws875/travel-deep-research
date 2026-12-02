@@ -6,8 +6,8 @@ RUN --mount=type=secret,id=proxy_ca \
     pip install --no-cache-dir -r requirements.txt \
     && useradd --system --create-home travel \
     && mkdir /data && chown travel /data
-COPY app.py clarification.py nuitee.py ./
-COPY web ./web
+COPY --chown=travel:travel app.py clarification.py nuitee.py ./
+COPY --chown=travel:travel web ./web
 USER travel
 ENV HOST=0.0.0.0 PORT=3000 TRAVEL_DB=/data/travel.sqlite3 PYTHONUNBUFFERED=1
 EXPOSE 3000
